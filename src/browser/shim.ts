@@ -3,7 +3,9 @@ import {
   mapMemoryPathToBrowserPath,
 } from "./routes";
 import {
+  getUploadedFilePath,
   handleLocalFilePickerMessage,
+  installLocalFileDropSupport,
   isLocalFilePickerMessage,
 } from "./files";
 import {
@@ -481,6 +483,7 @@ export const ipcRenderer = {
 };
 
 ensureSocket();
+installLocalFileDropSupport();
 
 export const contextBridge = {
   exposeInMainWorld(_key: string, _api: unknown): void {
@@ -489,7 +492,7 @@ export const contextBridge = {
 };
 
 export const webUtils = {
-  getPathForFile(_file: File): string | null {
-    return unimplemented("webUtils.getPathForFile");
+  getPathForFile(file: File): string | null {
+    return getUploadedFilePath(file);
   },
 };

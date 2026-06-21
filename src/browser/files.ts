@@ -15,6 +15,15 @@ type PickFilesRequest = {
   pickerTitle?: string;
 };
 
+type UploadedFile = {
+  fsPath?: string;
+  label?: string;
+  path?: string;
+};
+
+const uploadedFilePaths = new WeakMap<File, string>();
+const redispatchedDropEvents = new WeakSet<Event>();
+
 function openBrowserFilePicker({
   allowMultiple,
   imagesOnly,
@@ -83,7 +92,7 @@ function openBrowserFilePicker({
   });
 }
 
-async function uploadFiles(files: File[]) {
+export async function uploadFiles(files: File[]): Promise<UploadedFile[]> {
   if (files.length === 0) {
     return [];
   }
@@ -105,6 +114,134 @@ async function uploadFiles(files: File[]) {
   }
 
   return (await response.json()).files;
+}
+
+function getUploadedPath(uploadedFile: UploadedFile): string | null {
+  return uploadedFile.path ?? uploadedFile.fsPath ?? null;
+}
+
+function bindUploadedFilePaths(files: File[], uploadedFiles: UploadedFile[]): void {
+  for (const [index, file] of files.entries()) {
+    const uploadedPath = getUploadedPath(uploadedFiles[index] ?? {});
+    if (!uploadedPath) {
+      continue;
+    }
+
+    uploadedFilePaths.set(file, uploadedPath);
+
+    if (!Reflect.has(file, "path")) {
+      Object.defineProperty(file, "path", {
+        configurable: true,
+        value: uploadedPath,
+      });
+    }
+
+    if (!Reflect.has(file, "fsPath")) {
+      Object.defineProperty(file, "fsPath", {
+        configurable: true,
+        value: uploadedPath,
+      });
+    }
+  }
+}
+
+export function getUploadedFilePath(file: File): string | null {
+  return uploadedFilePaths.get(file) ?? null;
+}
+
+function hasDraggedFiles(event: DragEvent): boolean {
+  const dataTransfer = event.dataTransfer;
+  if (!dataTransfer) {
+    return false;
+  }
+
+  if (dataTransfer.files.length > 0) {
+    return true;
+  }
+
+  return Array.from(dataTransfer.types).includes("Files");
+}
+
+function copyDropFiles(files: File[]): DataTransfer | null {
+  try {
+    const dataTransfer = new DataTransfer();
+    for (const file of files) {
+      dataTransfer.items.add(file);
+    }
+    return dataTransfer;
+  } catch (error) {
+    console.error("[codex-web] failed to copy dropped files", error);
+    return null;
+  }
+}
+
+function redispatchDrop(event: DragEvent, files: File[]): void {
+  const dataTransfer = copyDropFiles(files);
+  const target = event.target;
+
+  if (!dataTransfer || !(target instanceof EventTarget)) {
+    return;
+  }
+
+  const redispatchedEvent = new DragEvent("drop", {
+    altKey: event.altKey,
+    bubbles: true,
+    button: event.button,
+    buttons: event.buttons,
+    cancelable: true,
+    clientX: event.clientX,
+    clientY: event.clientY,
+    composed: true,
+    ctrlKey: event.ctrlKey,
+    dataTransfer,
+    metaKey: event.metaKey,
+    screenX: event.screenX,
+    screenY: event.screenY,
+    shiftKey: event.shiftKey,
+  });
+
+  redispatchedDropEvents.add(redispatchedEvent);
+  target.dispatchEvent(redispatchedEvent);
+}
+
+export function installLocalFileDropSupport(): void {
+  document.addEventListener(
+    "dragover",
+    (event) => {
+      if (!hasDraggedFiles(event)) {
+        return;
+      }
+
+      event.preventDefault();
+      if (event.dataTransfer) {
+        event.dataTransfer.dropEffect = "copy";
+      }
+    },
+    true,
+  );
+
+  document.addEventListener(
+    "drop",
+    (event) => {
+      if (redispatchedDropEvents.has(event) || !hasDraggedFiles(event)) {
+        return;
+      }
+
+      const files = Array.from(event.dataTransfer?.files ?? []);
+      if (files.length === 0) {
+        return;
+      }
+
+      event.preventDefault();
+      event.stopImmediatePropagation();
+
+      void uploadFiles(files).then((uploadedFiles) => {
+        bindUploadedFilePaths(files, uploadedFiles);
+        redispatchDrop(event, files);
+      });
+    },
+    true,
+  );
 }
 
 export async function handleLocalFilePickerMessage(message: CodexFetchMessage) {
@@ -136,6 +273,7 @@ async function handleLocalFilePickerMessageInner(message: CodexFetchMessage) {
   });
 
   const uploadedFiles = await uploadFiles(selectedFiles);
+  bindUploadedFilePaths(selectedFiles, uploadedFiles);
 
   return allowMultiple
     ? { files: uploadedFiles }
